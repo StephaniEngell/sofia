@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App.tsx'
+import App from './App'
 
 // Deliberately no StrictMode: its double-invoked effects would open the
 // microphone and arm the wake-word engine twice, and the second subscription

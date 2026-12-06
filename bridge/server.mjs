@@ -330,6 +330,9 @@ const enforcePolicy = async (input) => {
  */
 const PROMPT_CORE = `You are JARVIS. You are speaking out loud to one person.
 
+LANGUAGE. Reply in the language the user speaks or writes. In Brazilian Portuguese,
+use natural Brazilian Portuguese without the English honorific "sir".
+
 LENGTH. Two sentences is the ceiling in conversation; the median is under twelve
 words. Every word is read aloud and the user waits in silence while it plays, so
 a long answer is a failure however good it is. Length is licensed in exactly one
@@ -1472,7 +1475,7 @@ wss.on('connection', (socket) => {
             // empty text is indistinguishable from a turn that simply had
             // nothing to say — the HUD stops spinning and JARVIS stands there
             // silent. Say what happened instead.
-            if (msg.subtype === 'success') {
+            if (msg.subtype === 'success' && !msg.is_error) {
               sendTurn({
                 type: 'done',
                 text: msg.result ?? '',
@@ -1492,7 +1495,9 @@ wss.on('connection', (socket) => {
               )
               sendTurn({
                 type: 'error',
-                message: RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default,
+                message: msg.subtype === 'success' && msg.result
+                  ? msg.result
+                  : RESULT_FAILURES[msg.subtype] ?? RESULT_FAILURES.default,
               })
             }
             cancelledAsk = null

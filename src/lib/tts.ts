@@ -335,7 +335,7 @@ type Item = {
   audio?: Promise<string | null> | null
 }
 
-export function createSpeaker(): Speaker {
+export function createSpeaker(language = 'en-GB'): Speaker {
   const queue: Item[] = []
   let buffer = ''
   let cancelled = false
@@ -475,9 +475,10 @@ export function createSpeaker(): Speaker {
       speechSynthesis.resume()
 
       const u = new SpeechSynthesisUtterance(text)
-      const voice = pickVoice()
+      const voice = language === 'en-GB' ? pickVoice() : speechSynthesis.getVoices()
+        .find((candidate) => candidate.lang.replace('_', '-').toLowerCase() === language.toLowerCase())
       if (voice) u.voice = voice
-      u.lang = voice?.lang ?? 'en-GB'
+      u.lang = voice?.lang ?? language
       // Deliberate, and deliberately invariant — the character's pace does not
       // change with stakes, and that steadiness is most of the effect. This
       // lands around 130 wpm, below the median for film dialogue.

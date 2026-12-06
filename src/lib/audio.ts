@@ -33,6 +33,15 @@ export async function startAnalyser(): Promise<void> {
   buf = new Uint8Array(analyser.frequencyBinCount)
 }
 
+export function releaseMic(): void {
+  stream?.getTracks().forEach((track) => track.stop())
+  stream = null
+  if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {})
+  ctx = null
+  analyser = null
+  buf = null
+}
+
 /** 0..1 loudness. Returns 0 before the analyser is up. */
 export function micLevel(): number {
   if (!analyser || !buf) return 0
