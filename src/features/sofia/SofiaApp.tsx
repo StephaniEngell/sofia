@@ -5,6 +5,7 @@ import { api, messageOf, type Session, type SofiaTurn } from './api'
 import { MobileAccess } from './MobileAccess'
 import { useSpeech } from './useSpeech'
 import { VoiceSettings } from './VoiceSettings'
+import { reportVoicePerformance, type VoicePerformance } from './voicePerformance'
 
 type Connection = 'connecting' | 'online' | 'offline'
 type InputMode = 'text' | 'voice'
@@ -45,7 +46,7 @@ export function SofiaApp() {
     localStorage.getItem(VOICE_PREFERENCE) === 'on',
   )
   const socketRef = useRef<WebSocket | null>(null)
-  const expectedReply = useRef(new Map<string, { requestId: string; mode: InputMode }>())
+  const expectedReply = useRef(new Map<string, { requestId: string; mode: InputMode; trace?: VoicePerformance }>())
   const settings = useRef({ voiceEnabled })
   settings.current.voiceEnabled = voiceEnabled
   const setError = useCallback((message: string) => useStore.getState().setError(message), [])
@@ -80,7 +81,11 @@ export function SofiaApp() {
       const expected = expectedReply.current.get(chatId)
       if (!expected || turn.role !== 'sofia' || turn.device !== session.device || turn.replyTo !== expected.requestId) return
       expectedReply.current.delete(chatId)
-      if (chatId === selectedRef.current && (expected.mode === 'voice' || settings.current.voiceEnabled)) void say(turn.text)
+      const trace = expected.trace
+      if (trace?.sentAt !== undefined) trace.stages.answer_delivery_ms = performance.now() - trace.sentAt
+      if (chatId === selectedRef.current && (expected.mode === 'voice' || settings.current.voiceEnabled)) {
+        void say(turn.text, false, false, trace)
+      } else if (trace) reportVoicePerformance(trace)
     }
     let retry = 0
     let removed = false
@@ -141,6 +146,8 @@ export function SofiaApp() {
             break
           case 'error':
             if (frame.chatId) {
+              const trace = expectedReply.current.get(frame.chatId)?.trace
+              if (trace) reportVoicePerformance(trace)
               expectedReply.current.delete(frame.chatId)
               chatErrors.current.set(frame.chatId, frame.message)
             }
@@ -170,7 +177,7 @@ export function SofiaApp() {
     )
   }, [busy, listening, speaking, preparingVoice])
 
-  const send = useCallback((message: string, mode: InputMode = 'text', chatId = selectedRef.current) => {
+  const send = useCallback((message: string, mode: InputMode = 'text', chatId = selectedRef.current, trace?: VoicePerformance) => {
     const text = message.trim()
     const socket = socketRef.current
     if (socket?.readyState !== WebSocket.OPEN) {
@@ -187,8 +194,9 @@ export function SofiaApp() {
     if (mode === 'text' && voiceEnabled) prepare()
     chatErrors.current.delete(chatId)
     if (chatId === selectedRef.current) clearError()
-    const requestId = crypto.randomUUID()
-    expectedReply.current.set(chatId, { requestId, mode })
+    const requestId = trace?.id ?? crypto.randomUUID()
+    if (trace) trace.sentAt = performance.now()
+    expectedReply.current.set(chatId, { requestId, mode, trace })
     updateChats(chatList.current.map((chat) => chat.id === chatId ? { ...chat, busy: true } : chat))
     socket.send(JSON.stringify({ type: 'ask', chatId, text, mode, requestId }))
     return true
@@ -255,8 +263,11 @@ export function SofiaApp() {
       }
       clearError()
       const chatId = selectedRef.current
-      void listen((text) => {
-        if (!send(text, 'voice', chatId)) setError('A fala foi transcrita, mas a Sofia não conseguiu enviar a mensagem.')
+      void listen((text, trace) => {
+        if (!send(text, 'voice', chatId, trace)) {
+          reportVoicePerformance(trace)
+          setError('A fala foi transcrita, mas a Sofia não conseguiu enviar a mensagem.')
+        }
       })
     }}
     onSend={send} onStop={stopResponse} footer={<div className="dashboard-footer-actions">

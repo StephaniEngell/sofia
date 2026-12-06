@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useStore } from '../../store'
 import { playSpeechClip, playSpeechStream, readSpeech, unlockSpeechPlayer } from './speechPlayer'
+import { reportVoicePerformance, voiceTraceHeader, type VoicePerformance } from './voicePerformance'
 
 const MAX_SPOKEN_CHARACTERS = 3800
 const MAX_REPLAY_BYTES = 8 * 1024 * 1024
@@ -15,6 +16,8 @@ type Capture = {
   timer: number
   stopMonitoring?: () => void
   cancelled: boolean
+  trace: VoicePerformance
+  lastSpeechAt?: number
 }
 
 function microphoneError(error: unknown) {
@@ -61,7 +64,7 @@ export function useSpeech(reportError: (message: string) => void) {
     setPreparingVoice(false)
   }, [])
 
-  const say = useCallback(async (text: string, userGesture = false, preview = false) => {
+  const say = useCallback(async (text: string, userGesture = false, preview = false, trace?: VoicePerformance) => {
     const line = text.slice(0, MAX_SPOKEN_CHARACTERS)
     if (request.current && !request.current.signal.aborted && activeLine.current === line) {
       if (userGesture) prepare()
@@ -77,7 +80,19 @@ export function useSpeech(reportError: (message: string) => void) {
     setPreparingVoice(true)
     const cached = replay.current?.text === line ? replay.current.audio : undefined
     let playbackStarted = false
+    const voiceRequested = performance.now()
+    let firstFrameAt: number | undefined
     const started = () => {
+      if (!playbackStarted && trace) {
+        const now = performance.now()
+        if (firstFrameAt !== undefined) trace.stages.playback_start_ms = now - firstFrameAt
+        if (trace.stoppedAt !== undefined) trace.stages.voice_end_to_end_ms = now - trace.stoppedAt
+        const context = audioContext.current
+        if (context?.state === 'running') {
+          trace.stages.playback_output_estimate_ms = (context.baseLatency + (context.outputLatency || 0)) * 1000
+        }
+        reportVoicePerformance(trace)
+      }
       playbackStarted = true
       if (request.current === controller) {
         setPreparingVoice(false)
@@ -103,15 +118,22 @@ export function useSpeech(reportError: (message: string) => void) {
           chunks = cached
         } else {
           const response = await fetch('/api/speak', {
-            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+            method: 'POST', headers: {
+              'Content-Type': 'application/json', Accept: 'application/x-ndjson', ...voiceTraceHeader(trace),
+            },
             body: JSON.stringify(preview ? { preview } : { text: line }),
             signal,
           })
+          if (trace) trace.stages.tts_browser_ttfb_ms ??= performance.now() - voiceRequested
           if (!response.ok) throw new Error((await response.json()).error)
           chunks = readSpeech(response)
         }
         async function* collectAudio() {
           for await (const chunk of chunks) {
+            if (trace && firstFrameAt === undefined) {
+              firstFrameAt = performance.now()
+              trace.stages.tts_first_frame_client_ms = firstFrameAt - voiceRequested
+            }
             clearTimeout(wait)
             bytes += chunk.byteLength
             if (!cached && bytes <= MAX_REPLAY_BYTES) audio.push(chunk)
@@ -148,6 +170,7 @@ export function useSpeech(reportError: (message: string) => void) {
     } catch (error) {
       if (!controller.signal.aborted) reportError(error instanceof Error ? error.message : 'A voz não pôde ser reproduzida.')
     } finally {
+      if (trace && !playbackStarted) reportVoicePerformance(trace)
       if (request.current === controller) {
         request.current = null
         setSpeaking(false)
@@ -156,10 +179,10 @@ export function useSpeech(reportError: (message: string) => void) {
     }
   }, [prepare, reportError, stop])
 
-  const listen = useCallback(async (onText: (text: string) => void) => {
+  const listen = useCallback(async (onText: (text: string, trace: VoicePerformance) => void) => {
     if (micStarting.current || transcribing) return
     if (recording.current?.recorder.state === 'recording') {
-      recording.current.recorder.stop()
+      stopRecording(recording.current)
       prepare()
       return
     }
@@ -171,12 +194,14 @@ export function useSpeech(reportError: (message: string) => void) {
     micStarting.current = true
     setOpeningMicrophone(true)
     stop()
+    const micRequested = performance.now()
     let stream: MediaStream | undefined
     try {
       prepare()
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } })
       const recorder = new MediaRecorder(stream)
-      const capture: Capture = { recorder, stream, timer: 0, cancelled: false }
+      const trace = { id: crypto.randomUUID(), stages: { microphone_open_ms: performance.now() - micRequested } }
+      const capture: Capture = { recorder, stream, timer: 0, cancelled: false, trace }
       recording.current = capture
       const parts: Blob[] = []
       recorder.ondataavailable = (event) => { if (event.data.size) parts.push(event.data) }
@@ -197,19 +222,29 @@ export function useSpeech(reportError: (message: string) => void) {
           reportError('O microfone não captou áudio. Tente falar novamente.')
           return
         }
+        const finalized = performance.now()
+        capture.trace.stoppedAt ??= finalized
+        capture.trace.stages.recording_finalize_ms = finalized - capture.trace.stoppedAt
         setTranscribing(true)
-        void transcribe(new Blob(parts, { type: recorder.mimeType })).then((text) => {
-          if (text) onText(text)
-          else reportError('Não consegui distinguir a fala. Toque no microfone e diga a frase de novo.')
-        }).catch((error: unknown) =>
-          reportError(error instanceof Error ? error.message : 'O áudio não pôde ser transcrito.'),
-        ).finally(() => setTranscribing(false))
+        void import('./transcription').then(({ transcribeAudio }) =>
+          transcribeAudio(new Blob(parts, { type: recorder.mimeType }), capture.trace),
+        ).then((text) => {
+          if (text) onText(text, capture.trace)
+          else {
+            reportVoicePerformance(capture.trace)
+            reportError('Não consegui distinguir a fala. Toque no microfone e diga a frase de novo.')
+          }
+        }).catch((error: unknown) => {
+          reportVoicePerformance(capture.trace)
+          reportError(error instanceof Error ? error.message : 'O áudio não pôde ser transcrito.')
+        }).finally(() => setTranscribing(false))
       }
       recorder.start()
+      void import('./transcription').catch(() => {})
       setListening(true)
-      capture.stopMonitoring = stopAfterPause(recorder, stream)
+      capture.stopMonitoring = stopAfterPause(capture)
       capture.timer = window.setTimeout(() => {
-        if (recorder.state === 'recording') recorder.stop()
+        if (recorder.state === 'recording') stopRecording(capture)
       }, MIC_WINDOW_MS)
     } catch (error) {
       stream?.getTracks().forEach((track) => track.stop())
@@ -235,27 +270,33 @@ export function useSpeech(reportError: (message: string) => void) {
   return { prepare, stop, say, listen, openingMicrophone, listening, speaking, preparingVoice, transcribing }
 }
 
-function stopAfterPause(recorder: MediaRecorder, stream: MediaStream) {
+function stopRecording(capture: Capture) {
+  const stoppedAt = performance.now()
+  capture.trace.stoppedAt = stoppedAt
+  if (capture.lastSpeechAt !== undefined) capture.trace.stages.endpointing_ms = stoppedAt - capture.lastSpeechAt
+  capture.recorder.stop()
+}
+
+function stopAfterPause(capture: Capture) {
   try {
     const context = new AudioContext()
-    const source = context.createMediaStreamSource(stream)
+    const source = context.createMediaStreamSource(capture.stream)
     const analyser = context.createAnalyser()
     analyser.fftSize = 512
     source.connect(analyser)
     const samples = new Float32Array(analyser.fftSize)
     let voicedFrames = 0
-    let lastSpeech = 0
     void context.resume().catch(() => {})
     const timer = window.setInterval(() => {
-      if (context.state !== 'running' || recorder.state !== 'recording') return
+      if (context.state !== 'running' || capture.recorder.state !== 'recording') return
       analyser.getFloatTimeDomainData(samples)
       const rms = Math.sqrt(samples.reduce((sum, value) => sum + value ** 2, 0) / samples.length)
       const now = performance.now()
       if (rms > MIN_SPEECH_LEVEL) {
         voicedFrames++
-        lastSpeech = now
+        capture.lastSpeechAt = now
       }
-      if (voicedFrames >= 3 && now - lastSpeech > SPEECH_PAUSE_MS) recorder.stop()
+      if (voicedFrames >= 3 && now - (capture.lastSpeechAt ?? now) > SPEECH_PAUSE_MS) stopRecording(capture)
     }, 65)
     return () => {
       clearInterval(timer)
@@ -264,9 +305,4 @@ function stopAfterPause(recorder: MediaRecorder, stream: MediaStream) {
   } catch {
     // The recorder can still be stopped by the button or its deadline.
   }
-}
-
-async function transcribe(blob: Blob) {
-  const { transcribeAudio } = await import('./transcription')
-  return transcribeAudio(blob)
 }

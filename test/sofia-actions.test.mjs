@@ -18,6 +18,8 @@ test('PC actions require intent from the current request', () => {
   assert.equal(actionScope('Crie uma nota no Obsidian com a ideia.', false), 'notes')
   assert.equal(actionScope('Trabalhe no projeto Aurora.', false), 'project')
   assert.equal(actionScope('Continue a implementação.', true), 'project')
+  assert.equal(actionScope('Crie um plano de desenvolvimento para o app.', true), null)
+  assert.equal(actionScope('Crie um plano no arquivo ROADMAP.md do projeto Aurora.', true), 'project')
 })
 
 test('note edits preserve unrelated text and reject paths outside the vault', async () => {

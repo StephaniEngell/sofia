@@ -1,4 +1,5 @@
 import { prepareSpeechSamples, spokenWords } from './transcript'
+import { voiceTraceHeader, type VoicePerformance } from './voicePerformance'
 
 const SAMPLE_RATE = 16_000
 const WAV_FORMAT = 'audio/wav'
@@ -24,7 +25,8 @@ function encodeWave(samples: Float32Array) {
   return data
 }
 
-export async function transcribeAudio(blob: Blob): Promise<string> {
+export async function transcribeAudio(blob: Blob, trace?: VoicePerformance): Promise<string> {
+  const decoding = performance.now()
   const decoder = new OfflineAudioContext(1, 1, SAMPLE_RATE)
   let audio
   try {
@@ -33,18 +35,29 @@ export async function transcribeAudio(blob: Blob): Promise<string> {
     throw new Error('A Sofia não conseguiu ler essa gravação. Tente falar novamente.')
   }
   if (!audio.duration) return ''
-  const resampler = new OfflineAudioContext(1, Math.ceil(audio.duration * SAMPLE_RATE), SAMPLE_RATE)
-  const input = resampler.createBufferSource()
-  input.buffer = audio
-  input.connect(resampler.destination)
-  input.start()
-  const output = (await resampler.startRendering()).getChannelData(0)
+  if (trace) trace.stages.audio_decode_ms = performance.now() - decoding
+  const preparing = performance.now()
+  let output = audio.getChannelData(0)
+  // decodeAudioData already resamples to the context rate. Only render for downmixing.
+  if (audio.numberOfChannels > 1) {
+    const mixer = new OfflineAudioContext(1, audio.length, SAMPLE_RATE)
+    const input = mixer.createBufferSource()
+    input.buffer = audio
+    input.connect(mixer.destination)
+    input.start()
+    output = (await mixer.startRendering()).getChannelData(0)
+  }
   const speech = prepareSpeechSamples(output, SAMPLE_RATE)
   if (!speech) return ''
+  const wave = encodeWave(speech)
+  const sent = performance.now()
+  if (trace) trace.stages.audio_prepare_ms = sent - preparing
   const response = await fetch('/api/transcribe', {
-    method: 'POST', headers: { 'Content-Type': WAV_FORMAT }, body: encodeWave(speech), signal: AbortSignal.timeout(32_000),
+    method: 'POST', headers: { 'Content-Type': WAV_FORMAT, ...voiceTraceHeader(trace) },
+    body: wave, signal: AbortSignal.timeout(32_000),
   })
   const result = await response.json()
+  if (trace) trace.stages.stt_round_trip_ms = performance.now() - sent
   if (!response.ok) throw new Error(result.error ?? 'A gravação não foi transcrita no PC.')
   return spokenWords(result.text ?? '')
 }

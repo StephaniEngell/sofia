@@ -5,6 +5,7 @@ import { Effects } from '../../../ui/Effects'
 import { Pointer } from '../../../ui/Pointer'
 import { GestureGuide } from '../../../ui/GestureGuide'
 import { shortcuts } from '../content/shortcuts'
+import type { SofiaTurn } from '../../sofia/api'
 import { ChatSidebar, type ChatSummary } from './ChatSidebar'
 import { Core, CoreMark, Signal } from './Core'
 import { Icon } from './Icon'
@@ -24,7 +25,7 @@ const phaseLabels: Record<Phase, string> = {
 type DashboardProps = {
   connection: 'connecting' | 'online' | 'offline'
   microphone: 'off' | 'opening' | 'transcribing' | 'on'
-  turns: { id: string; role: 'user' | 'sofia'; text: string }[]
+  turns: SofiaTurn[]
   chats: ChatSummary[]
   selectedChat: string
   onSelectChat: (chatId: string) => void
@@ -243,10 +244,12 @@ export function Dashboard({ connection, microphone, turns, chats, selectedChat, 
                       <Icon name="volume" size={13} /> Ouvir amostra de voz
                     </button></div>
                 </article>
-                {turns.map(({ id, role, text }) => (
+                {turns.map(({ id, role, text, generation }) => (
                   <article className="dashboard-message" data-user={role === 'user'} key={id}>
                     {role === 'sofia' && <CoreMark size={18} />}
-                    <div><strong>{role === 'user' ? 'Você' : 'Sofia'}</strong><p>{text || '…'}</p>
+                    <div><strong>{role === 'user' ? 'Você' : 'Sofia'}</strong>
+                      {generation && <small className="dashboard-message-model">{generation.model} · {generation.effort === 'medium' ? 'médio' : 'ultra'}</small>}
+                      <p>{text || '…'}</p>
                       {role === 'sofia' && <button className="dashboard-play" type="button" onClick={() => onSpeak(text)}>
                         <Icon name="volume" size={13} /> Ouvir resposta
                       </button>}</div>

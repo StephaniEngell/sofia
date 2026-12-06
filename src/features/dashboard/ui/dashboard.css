@@ -395,6 +395,7 @@ body:has(.dashboard)::after { display: none; }
 .dashboard-message[data-user="true"] > div { max-width: 90%; }
 .dashboard-message > .dashboard-core-mark { width: 28px; height: 28px; border-radius: 6px; }
 .dashboard-message strong { color: var(--dashboard-accent); font: 9px var(--dashboard-mono); letter-spacing: .1em; text-transform: uppercase; }
+.dashboard-message-model { margin-left: 8px; color: #a3bbd4; font-size: 11px; }
 .dashboard-message p, .dashboard-caption, .dashboard-error { margin: 4px 0 0; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dashboard-message[data-user="true"] { justify-content: flex-end; }
 .dashboard-message[data-user="true"] > div { background: #162333; border-color: #303e50; border-radius: 8px 0 8px 8px; }
@@ -476,6 +477,12 @@ body:has(.dashboard)::after { display: none; }
 .sofia-mobile-panel input { width: 100%; padding: 6px; border: 1px solid #375b73; color: #d9edfa; background: #07111d; border-radius: 4px; }
 .sofia-mobile-panel button { color: #cbf6ff; background: #143241; border: 1px solid #375b73; border-radius: 5px; padding: 6px 10px; }
 .sofia-mobile-panel button:hover { background: #1a4356; }
+.sofia-voice-diagnostics { width: 100%; }
+.sofia-voice-diagnostics > p { margin-top: 8px; }
+.sofia-voice-diagnostics > button { margin-top: 8px; }
+.sofia-voice-timings { display: grid; gap: 4px; margin: 8px 0 0; }
+.sofia-voice-timings > div { display: flex; justify-content: space-between; gap: 8px; }
+.sofia-voice-timings dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sofia-pairing { min-height: 100%; display: grid; place-items: center; padding: 18px; color: #e0edf8; background: #060a12; }
 .sofia-pairing section { max-width: 490px; background: #0c1926; border: 1px solid #29485d; border-radius: 12px; padding: 24px; }
 .sofia-pairing h1 { margin: 0 0 8px; color: #69dfff; }

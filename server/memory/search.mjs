@@ -3,6 +3,7 @@ const MAX_EXCERPTS = 7
 const MAX_EXCERPTS_PER_NOTE = 2
 const MAX_CATALOG_LENGTH = 5000
 const MAX_PROFILE_LENGTH = 6000
+const prepared = new WeakMap()
 
 const STOP_WORDS = new Set([
   'agora', 'ainda', 'aqui', 'aquele', 'assim', 'bem', 'como', 'com', 'consegue', 'conte',
@@ -40,16 +41,33 @@ function excerpts(text) {
   return output
 }
 
+function searchIndex(note) {
+  let index = prepared.get(note)
+  if (index?.text !== note.text || index?.path !== note.path) {
+    index = {
+      text: note.text,
+      path: note.path,
+      title: terms(note.path.replace(/\.md$/i, '')),
+      excerpts: excerpts(note.text).map((excerpt) => ({
+        excerpt, words: terms(excerpt.text), heading: terms(excerpt.heading),
+      })),
+    }
+    prepared.set(note, index)
+  }
+  return index
+}
+
 export function selectMemory(notes, profilePath, question) {
   const profile = notes.find((note) => note.path === profilePath)
   const query = terms(question)
   const ranked = []
   for (const note of notes) {
     if (note === profile || !query.size) continue
-    const titleMatches = overlap(query, terms(note.path.replace(/\.md$/i, '')))
-    for (const excerpt of excerpts(note.text)) {
-      const matches = overlap(query, terms(excerpt.text))
-      const headingMatches = overlap(query, terms(excerpt.heading))
+    const index = searchIndex(note)
+    const titleMatches = overlap(query, index.title)
+    for (const { excerpt, words, heading } of index.excerpts) {
+      const matches = overlap(query, words)
+      const headingMatches = overlap(query, heading)
       const score = titleMatches * 7 + headingMatches * 3 + matches * 2
       if (score) ranked.push({ source: note.path, ...excerpt, score })
     }

@@ -110,12 +110,16 @@ export function createSpeech(dataDirectory) {
     return initializing
   }
 
-  function speak(text, signal, onAudio) {
+  function speak(text, signal, onAudio, trace) {
+    const queued = trace?.start('tts_local_queue_ms')
     const result = queue.then(async () => {
+      queued?.()
       signal?.throwIfAborted()
       const phrases = speechPhrases(text)
       if (!phrases.length) throw new Error('Esse texto não contém uma fala para reproduzir.')
+      const ready = trace?.start('tts_local_ready_ms')
       const { sampleRate } = await prepare()
+      ready?.()
       const rendered = []
       for (const phrase of phrases) {
         signal?.throwIfAborted()

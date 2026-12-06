@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { modelForTopic, topicFromHistory } from './model-routing.mjs'
 
 const RESPONSE_TIMEOUT_MS = 120_000
 const CONTEXT_TURNS = 16
@@ -54,13 +55,15 @@ function executable() {
   return existsSync(npmBinary) ? npmBinary : 'codex.exe'
 }
 
-export function askCodex({ history, memory, cwd, signal, voice, actionContext, project }) {
+export function askCodex({ history, memory, cwd, signal, voice, actionContext, project, trace, topic, onModelSelected }, spawnProcess = spawn) {
+  const profile = modelForTopic(project ? 'engineering' : topic ?? topicFromHistory(history))
   const args = [
     '-a', 'never', 'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
     '--skip-git-repo-check', '--sandbox', project ? 'workspace-write' : 'read-only', '--json', '--color', 'never',
     '--disable', 'apps', '--disable', 'plugins',
     '--disable', 'multi_agent', '--disable', 'multi_agent_v2',
     '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
+    '-m', profile.model, '-c', `model_reasoning_effort="${profile.effort}"`,
   ]
   if (project) {
     args.push('-c', 'sandbox_workspace_write.network_access=false')
@@ -68,12 +71,23 @@ export function askCodex({ history, memory, cwd, signal, voice, actionContext, p
   } else {
     args.push('--disable', 'shell_tool')
   }
-  if (process.env.SOFIA_CODEX_MODEL) args.push('-m', process.env.SOFIA_CODEX_MODEL)
   args.push('-')
+  const promptBuilt = trace?.start('prompt_build_ms')
   const prompt = conversationPrompt({ history, memory, voice, actionContext, project })
+  promptBuilt?.()
+  trace?.add('prompt_chars', prompt.length)
 
   return new Promise((resolve, reject) => {
-    const child = spawn(executable(), args, { cwd, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    const cliFinished = trace?.start('llm_cli_ms')
+    const replyReady = trace?.start('llm_reply_ready_ms')
+    const cliSpawned = trace?.start('codex_spawn_ms')
+    let cliReady = trace?.start('codex_ready_ms')
+    let firstMessage = trace?.start('llm_first_visible_item_ms')
+    let shutdownFinished
+    let delivered = false
+    const child = spawnProcess(executable(), args, { cwd, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    onModelSelected?.(profile)
+    child.once('spawn', () => cliSpawned?.())
     let answer = ''
     let failure = ''
     let diagnostic = ''
@@ -81,14 +95,30 @@ export function askCodex({ history, memory, cwd, signal, voice, actionContext, p
     const timer = setTimeout(() => {
       timedOut = true
       child.kill()
-    }, project ? 12 * 60_000 : RESPONSE_TIMEOUT_MS)
+    }, profile.effort === 'ultra' ? 12 * 60_000 : RESPONSE_TIMEOUT_MS)
 
     const lines = createInterface({ input: child.stdout })
     lines.on('line', (line) => {
       let event
       try { event = JSON.parse(line) } catch { return }
-      if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
+      if (event.type === 'thread.started') {
+        cliReady?.()
+        cliReady = undefined
+      } else if (event.type === 'item.completed' && event.item?.type === 'agent_message') {
+        firstMessage?.()
+        firstMessage = undefined
         answer = event.item.text
+      } else if (event.type === 'turn.completed') {
+        trace?.add('llm_input_tokens', event.usage?.input_tokens)
+        trace?.add('llm_cached_input_tokens', event.usage?.cached_input_tokens)
+        trace?.add('llm_output_tokens', event.usage?.output_tokens)
+        shutdownFinished ??= trace?.start('codex_shutdown_ms')
+        // For read-only conversation, the terminal event confirms the answer.
+        if (voice && !actionContext && !project && !delivered && !failure && !timedOut && !signal?.aborted && answer.trim()) {
+          delivered = true
+          replyReady?.()
+          resolve(answer.trim())
+        }
       } else if (event.type === 'turn.failed' || event.type === 'error') {
         failure = event.error?.message ?? event.message ?? failure
       }
@@ -103,8 +133,14 @@ export function askCodex({ history, memory, cwd, signal, voice, actionContext, p
     })
     child.on('close', (code) => {
       clearTimeout(timer)
+      cliFinished?.()
+      shutdownFinished?.()
+      if (delivered) return
       if (timedOut) return reject(new Error('O Codex demorou para responder. Tente novamente.'))
-      if (code === 0 && answer.trim()) return resolve(answer.trim())
+      if (code === 0 && answer.trim()) {
+        replyReady?.()
+        return resolve(answer.trim())
+      }
       if (/login|authentication|401|unauthori[sz]ed/i.test(failure + diagnostic)) {
         return reject(new Error('O Codex precisa de uma sessão válida. Abra o terminal e execute codex login.'))
       }

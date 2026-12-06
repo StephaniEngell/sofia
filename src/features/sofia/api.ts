@@ -1,5 +1,12 @@
 export type Session = { authorized: boolean; owner: boolean; device: string }
-export type SofiaTurn = { id: string; role: 'user' | 'sofia'; text: string; device?: string; replyTo?: string }
+export type SofiaTurn = {
+  id: string
+  role: 'user' | 'sofia'
+  text: string
+  device?: string
+  replyTo?: string
+  generation?: { model: string; effort: 'medium' | 'ultra' }
+}
 
 export async function api<T>(path: string, data?: unknown): Promise<T> {
   const response = await fetch('/api/' + path, data === undefined ? undefined : {

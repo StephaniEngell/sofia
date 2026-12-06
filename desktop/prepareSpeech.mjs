@@ -10,11 +10,14 @@ const MODEL = {
   hash: '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898',
 }
 const RUNTIME = {
-  file: 'whisper-bin-x64-v1.8.6.zip',
-  url: 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-bin-x64.zip',
-  hash: 'b07ea0b1b4115a38e1a7b07debf581f0b77d999925f8acb8f39d322b0ba0a822',
+  file: 'whisper-blas-bin-x64-v1.8.6.zip',
+  url: 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.6/whisper-blas-bin-x64.zip',
+  hash: '12e6681d267b1b3bdb41ac4c0107e7cd4830d27f02f67adee3581ef55be8c3fb',
 }
-const RUNTIME_FILES = ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'SDL2.dll']
+const RUNTIME_FILES = [
+  'whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'ggml-blas.dll',
+  'libopenblas.dll', 'SDL2.dll',
+]
 
 async function verifiedAsset(directory, asset) {
   const destination = join(directory, asset.file)

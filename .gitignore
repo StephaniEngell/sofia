@@ -36,3 +36,4 @@ dist-ssr
 public/mediapipe/
 .desktop-build/
 release/
+/test-results/

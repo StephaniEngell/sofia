@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 export const MAX_AUDIO_BYTES = 640_044
+const MAX_THREADS = 6
 
 function isSpeechWave(wave) {
   return wave.length > 44 && wave.length <= MAX_AUDIO_BYTES && wave.length % 2 === 0 &&
@@ -21,7 +22,7 @@ export function createTranscriber(directory) {
   const executable = join(directory, 'runtime', 'Release', 'whisper-cli.exe')
   const model = join(directory, 'ggml-base-q5_1.bin')
   let active = 0
-  return async function transcribe(wave, signal) {
+  return async function transcribe(wave, signal, trace) {
     if (!isSpeechWave(wave)) throw new Error('O formato desta gravação não é válido.')
     if (active >= 2) throw new Error('A Sofia está transcrevendo outra gravação. Tente em alguns segundos.')
     await Promise.all([access(executable), access(model)]).catch(() => {
@@ -32,22 +33,41 @@ export function createTranscriber(directory) {
     active++
     let folder
     try {
+      const written = trace?.start('whisper_input_file_ms')
       folder = await mkdtemp(join(tmpdir(), 'sofia-speech-'))
       const input = join(folder, 'input.wav')
       const output = join(folder, 'speech')
       await writeFile(input, wave, { signal })
-      await run(executable, [
-        '-m', model, '-f', input, '-l', 'pt', '-t', String(Math.min(4, availableParallelism())),
-        '-bs', '1', '-bo', '1', '-ng', '-nt', '-np', '-otxt', '-of', output,
-      ], { signal, timeout: 25_000, windowsHide: true, maxBuffer: 64_000 }).catch((error) => {
-        signal?.throwIfAborted()
-        console.error('[sofia] Whisper failed:', error.code ?? 'unknown')
-        throw new Error('A gravação não foi transcrita no PC. Tente de novo.')
-      })
+      written?.()
+      const args = [
+        '-m', model, '-f', input, '-l', 'pt', '-t', String(Math.min(MAX_THREADS, availableParallelism())),
+        '-bs', '1', '-bo', '1', '-ng', '-nt', '-otxt', '-of', output,
+      ]
+      const timeout = AbortSignal.timeout(25_000)
+      const inferenceSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+      const finished = trace?.start('whisper_process_ms')
+      let stderr
+      try {
+        const result = await run(executable, args,
+          { signal: inferenceSignal, windowsHide: true, maxBuffer: 64_000 })
+        stderr = result.stderr
+      } finally {
+        finished?.()
+      }
+      for (const [name, stage] of [
+        ['load', 'whisper_model_load_ms'], ['encode', 'whisper_encode_ms'], ['decode', 'whisper_decode_ms'],
+      ]) {
+        const time = stderr.match(new RegExp('\\b' + name + ' time\\s*=\\s*([\\d.]+) ms'))
+        if (time) trace?.add(stage, Number(time[1]))
+      }
       return (await readFile(output + '.txt', { encoding: 'utf8', signal }).catch((error) => {
         if (error.code !== 'ENOENT') throw error
         return ''
       })).trim()
+    } catch (error) {
+      signal?.throwIfAborted()
+      console.error('[sofia] Whisper failed:', error.code ?? 'unknown')
+      throw new Error('A gravação não foi transcrita no PC. Tente de novo.')
     } finally {
       active--
       if (folder) {

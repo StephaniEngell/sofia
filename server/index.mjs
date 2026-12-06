@@ -3,13 +3,16 @@ import { once } from 'node:events'
 import { createReadStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { extname, resolve, sep } from 'node:path'
+import { performance as clock } from 'node:perf_hooks'
 import { WebSocket, WebSocketServer } from 'ws'
 import qr from 'qrcode'
 import { createActions } from './actions/index.mjs'
 import { askCodex } from './codex.mjs'
 import { createChats } from './chats.mjs'
 import { createObsidianMemory } from './memory/index.mjs'
+import { topicForMessage, topicFromHistory } from './model-routing.mjs'
 import { createNotifications } from './notifications.mjs'
+import { createVoicePerformance } from './performance.mjs'
 import { createTranscriber, MAX_AUDIO_BYTES } from './speech/index.mjs'
 import { createSpeech } from './voice/index.mjs'
 import { createVoiceSettings } from './voice/elevenlabs.mjs'
@@ -49,16 +52,20 @@ async function readJson(request) {
   return JSON.parse((await readBody(request, 16_384)).toString('utf8'))
 }
 
-export async function startSofiaServer({ files, dataDirectory, speechDirectory, voiceStorage, port = 0, handleAsk = askCodex }) {
+export async function startSofiaServer({
+  files, dataDirectory, speechDirectory, voiceStorage, port = 0, handleAsk = askCodex,
+  transcribe = createTranscriber(speechDirectory ?? resolve(dataDirectory, 'speech')),
+}) {
+  const performance = createVoicePerformance(clock.now())
   const filesRoot = resolve(files)
   mkdirSync(dataDirectory, { recursive: true })
   const workspace = resolve(dataDirectory, 'conversation')
   mkdirSync(workspace, { recursive: true })
   const voice = createSpeech(dataDirectory)
   const voiceSettings = createVoiceSettings(dataDirectory, voiceStorage)
-  const transcribe = createTranscriber(speechDirectory ?? resolve(dataDirectory, 'speech'))
   const memoryContext = createObsidianMemory(dataDirectory)
   const runAction = createActions(dataDirectory)
+  const voiceMemory = new WeakMap()
   const database = resolve(dataDirectory, 'sofia.json')
   const state = { turns: [], devices: {}, subscriptions: {} }
   try { Object.assign(state, JSON.parse(readFileSync(database, 'utf8'))) } catch (err) {
@@ -107,8 +114,9 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
     broadcast({ type: 'chats', chats: chats.summary() })
   }
 
-  function addTurn(chat, turn) {
-    chats.addTurn(chat, turn)
+  function addTurn(chat, turn, trace) {
+    const persisted = trace?.start('chat_store_write_ms')
+    try { chats.addTurn(chat, turn) } finally { persisted?.() }
     broadcast({ type: 'turn', chatId: chat.id, turn })
   }
 
@@ -143,25 +151,34 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
     if (!text || text.length > MAX_MESSAGE) return
     const replyTo = typeof message.requestId === 'string' && /^[0-9a-f-]{36}$/i.test(message.requestId)
       ? message.requestId : undefined
+    const trace = message.mode === 'voice' ? performance.get(device, replyTo, true) : undefined
+    const answered = trace?.start('answer_server_ms')
     const active = new AbortController()
     chats.active.set(chat.id, active)
     try {
-      addTurn(chat, { id: randomUUID(), role: 'user', text })
+      const topic = topicForMessage(text, chat.modelTopic ?? topicFromHistory(chat.turns))
+      chat.modelTopic = topic
+      addTurn(chat, { id: randomUUID(), role: 'user', text }, trace)
       publishChats()
       broadcast({ type: 'busy', chatId: chat.id, busy: true })
-      const memory = await memoryContext(text, active.signal)
+      const snapshot = trace && voiceMemory.get(trace)
+      if (trace) voiceMemory.delete(trace)
       const chatWorkspace = resolve(workspace, chat.id)
       mkdirSync(chatWorkspace, { recursive: true })
+      let generation
       const answer = await runAction({
         request: text, chat, ask: handleAsk, projectAsk: askCodex,
-        input: { history: chat.turns, memory, cwd: chatWorkspace, signal: active.signal, voice: message.mode === 'voice' },
+        getMemory: () => memoryContext(text, active.signal, trace, snapshot),
+        input: { history: chat.turns, cwd: chatWorkspace, signal: active.signal, voice: message.mode === 'voice', trace,
+          topic, onModelSelected: (profile) => { generation = profile } },
       })
       if (active.signal.aborted) return
-      addTurn(chat, { id: randomUUID(), role: 'sofia', text: answer.slice(0, 16_000), device, replyTo })
+      addTurn(chat, { id: randomUUID(), role: 'sofia', text: answer.slice(0, 16_000), device, replyTo, generation }, trace)
       void notifications.send('A Sofia respondeu. Toque para abrir a Sofia.')
     } catch (err) {
       if (!active.signal.aborted) broadcast({ type: 'error', chatId: chat.id, message: err.message })
     } finally {
+      answered?.()
       chats.active.delete(chat.id)
       publishChats()
       broadcast({ type: 'busy', chatId: chat.id, busy: false })
@@ -212,21 +229,42 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
           return json(200, { authorized: true })
         }
         if (!device) return json(401, { error: 'Pareie este aparelho a partir do aplicativo no PC.' })
+        if (pathname === '/api/performance') {
+          if (isPost) return json(200, { recorded: performance.recordClient(device, await readJson(request)) })
+          if (request.method === 'GET' && owner) return json(200, performance.summary())
+          return json(403, { error: 'Abra o aplicativo no PC para consultar as métricas.' })
+        }
         if (pathname === '/api/voice/settings') {
           if (!owner) return json(403, { error: 'Abra o aplicativo no PC para configurar a voz.' })
           if (isPost) voiceSettings.save(await readJson(request))
           if (request.method === 'GET' || isPost) return json(200, voiceSettings.status())
         }
         if (pathname === '/api/transcribe' && isPost) {
+          const trace = performance.get(device, request.headers['x-sofia-trace'], true)
+          const httpDone = trace?.start('stt_http_ms')
           const close = new AbortController()
           const abort = () => close.abort()
           response.once('close', abort)
           try {
+            const uploaded = trace?.start('stt_upload_ms')
             const wave = await readBody(request, MAX_AUDIO_BYTES)
-            const text = await transcribe(wave, close.signal)
+            uploaded?.()
+            if (trace) {
+              const snapshot = memoryContext.prepare(close.signal, trace)
+                .catch(() => ({ status: 'unavailable' }))
+              voiceMemory.set(trace, snapshot)
+              const expiration = setTimeout(() => {
+                if (voiceMemory.get(trace) === snapshot) voiceMemory.delete(trace)
+              }, 45_000)
+              expiration.unref()
+            }
+            const recognized = trace?.start('stt_server_ms')
+            let text
+            try { text = await transcribe(wave, close.signal, trace) } finally { recognized?.() }
             if (!response.destroyed) return json(200, { text })
             return
           } finally {
+            httpDone?.()
             response.off('close', abort)
           }
         }
@@ -252,6 +290,7 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
           return json(delivered ? 200 : 409, { ok: delivered, error: delivered ? undefined : 'Ative as notificações neste aparelho primeiro.' })
         }
         if (pathname === '/api/speak' && isPost) {
+          const trace = performance.get(device, request.headers['x-sofia-trace'])
           if (!speakingRequests.has(device) && speakingRequests.size >= 4) {
             return json(429, { error: 'Aguarde a voz terminar.' })
           }
@@ -265,9 +304,13 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
           const abort = () => close.abort()
           response.once('close', abort)
           const streamAudio = request.headers.accept === 'application/x-ndjson'
+          const synthesized = trace?.start('tts_server_ms')
+          let firstFrame = trace?.start('tts_first_frame_server_ms')
           try {
             const onAudio = streamAudio ? async (audio) => {
               close.signal.throwIfAborted()
+              firstFrame?.()
+              firstFrame = undefined
               if (!response.headersSent) response.writeHead(200, {
                 'Content-Type': 'application/x-ndjson',
                 'Cache-Control': 'no-store, no-transform',
@@ -283,7 +326,7 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
               await onAudio?.(audio)
             } else {
               audio = await speakWithRecovery({ text, signal: close.signal, onAudio,
-                credentials: voiceSettings.credentials, speakLocally: voice.speak })
+                credentials: voiceSettings.credentials, speakLocally: voice.speak, trace })
             }
             if (!response.destroyed) {
               if (streamAudio) response.end()
@@ -295,6 +338,7 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
             if (!response.destroyed) response.end(JSON.stringify({ error: error.message }) + '\n')
             return
           } finally {
+            synthesized?.()
             response.off('close', abort)
             if (speakingRequests.get(device) === close) speakingRequests.delete(device)
           }
@@ -337,6 +381,7 @@ export async function startSofiaServer({ files, dataDirectory, speechDirectory, 
     server.listen(port, '127.0.0.1', ready)
   })
   localOrigin = 'http://127.0.0.1:' + server.address().port
+  performance.ready()
   void voice.warm()
   return {
     origin: localOrigin,

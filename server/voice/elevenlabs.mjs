@@ -48,10 +48,11 @@ export function createVoiceSettings(directory, storage) {
   }
 }
 
-export async function speakElevenLabs(text, { voiceId, apiKey }, signal, onAudio) {
+export async function speakElevenLabs(text, { voiceId, apiKey }, signal, onAudio, trace) {
   const timeout = AbortSignal.timeout(60_000)
   const requestSignal = signal ? AbortSignal.any([timeout, signal]) : timeout
   const address = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=pcm_24000`
+  const headersReceived = trace?.start('tts_provider_ttfb_ms')
   const response = await fetch(address, {
     method: 'POST', redirect: 'error', signal: requestSignal,
     headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
@@ -59,7 +60,7 @@ export async function speakElevenLabs(text, { voiceId, apiKey }, signal, onAudio
   }).catch(() => {
     signal?.throwIfAborted()
     throw Object.assign(new Error('A Sofia não conseguiu se conectar ao ElevenLabs.'), { retryable: true })
-  })
+  }).finally(() => headersReceived?.())
   if (!response.ok || !response.body) {
     await response.body?.cancel()
     throw Object.assign(new Error(`O ElevenLabs recusou a geração de voz (${response.status}). Confira a chave, o ID da voz e o saldo no ElevenLabs.`), {

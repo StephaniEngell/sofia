@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, messageOf } from './api'
+import { VoiceDiagnostics } from './VoiceDiagnostics'
 
 type VoiceStatus = { available: boolean; enabled: boolean; voiceId: string }
 
@@ -53,6 +54,7 @@ export function VoiceSettings({ onTryVoice }: { onTryVoice: () => void }) {
         </>}
         {settings && !settings.available && <p>Abra o aplicativo da Sofia no Windows para configurar a voz.</p>}
         {feedback && <p role="status">{feedback}</p>}
+        <VoiceDiagnostics />
       </form>
     </details>
   )

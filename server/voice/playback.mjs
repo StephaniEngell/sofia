@@ -5,13 +5,13 @@ import { speechPhrases } from './index.mjs'
 const FIRST_FRAME_TIMEOUT_MS = 8_000
 const RETRY_DELAY_MS = 300
 
-export async function speakWithRecovery({ text, signal, onAudio, credentials, speakLocally, speakRemotely = speakElevenLabs }) {
+export async function speakWithRecovery({ text, signal, onAudio, credentials, speakLocally, speakRemotely = speakElevenLabs, trace }) {
   let provider
   try { provider = credentials() } catch (error) {
     signal?.throwIfAborted()
     console.warn('[sofia] Credencial de voz indisponível:', error.message)
   }
-  if (!provider) return speakLocally(text, signal, onAudio)
+  if (!provider) return speakLocally(text, signal, onAudio, trace)
 
   const spoken = speechPhrases(text).join(' ')
   if (!spoken) throw new Error('Esse texto não contém uma fala para reproduzir.')
@@ -27,7 +27,7 @@ export async function speakWithRecovery({ text, signal, onAudio, credentials, sp
       await onAudio(audio)
     } : undefined
     try {
-      return await speakRemotely(spoken, provider, remoteSignal, forward)
+      return await speakRemotely(spoken, provider, remoteSignal, forward, trace)
     } catch (error) {
       signal?.throwIfAborted()
       if (forwarded) throw error
@@ -41,5 +41,5 @@ export async function speakWithRecovery({ text, signal, onAudio, credentials, sp
       clearTimeout(timeout)
     }
   }
-  return speakLocally(text, signal, onAudio)
+  return speakLocally(text, signal, onAudio, trace)
 }

@@ -26,6 +26,9 @@ export function actionScope(text, hasProject) {
       /^(?:pode\s+|quero que (?:voce )?\s*)?(?:cri\w*|atualiz\w*|edit\w*|troqu\w*|adicion\w*|acrescent\w*|alter\w*|escrev\w*)\b/.test(request))) {
     return 'notes'
   }
+  // Asking for a plan or ideas in chat doesn't select a repository for execution.
+  if (/^(?:pode\s+|quero que (?:voce )?)?(?:cri\w*|mont\w*|faca|faz\w*|elabor\w*)\s+(?:(?:uma?|os?|as?|algumas?)\s+)?(?:plano|planejamento|roadmap|ideias?)\b/.test(request) &&
+    !/\b(?:arquivo|repositorio|repo|readme|salv\w*)\b|\.md\b/.test(request)) return null
   if (/\b(?:projetos?|repositorios?|repos?|aplicativ[oa]s?|app|codigo)\b/.test(request) &&
     /^(?:pode\s+|quero que (?:voce )?\s*)?(?:trabalh\w*|implement\w*|corrig\w*|edit\w*|modific\w*|alter\w*|adic\w*|test\w*|rod\w*|ab[rr]\w*|cri\w*|continu\w*|atualiz\w*|faz\w*)\b/.test(request)) {
     return 'project'

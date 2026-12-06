@@ -3,6 +3,13 @@
 A Sofia é uma assistente pessoal para Windows com a mesma conversa no PC e no
 celular. O motor usa o Codex CLI autenticado na sua conta do ChatGPT.
 
+Conversas e ideias, inclusive ideias para aplicativos, usam `gpt-6-luna` com
+raciocínio médio. Quando você pede um plano de desenvolvimento, discute um bug
+ou revisa um projeto, a Sofia usa `gpt-6.2-sol` no ultra. A seleção usa regras
+locais sobre a mensagem e o assunto do chat. Você pode continuar um tema ou
+mudar de assunto pelo PC ou pelo celular. O modelo consultado e o nível de
+raciocínio aparecem junto à resposta.
+
 ## Windows
 
 A versão instalada da Sofia abre automaticamente quando você entra no Windows. Você também pode
@@ -75,6 +82,27 @@ npm.cmd start
 `release/sofia-windows/Sofia-Instalador.exe`. Use o instalador para testar a
 versão com microfone e abertura automática no Windows.
 Os testes rodam com `npm.cmd test`.
+
+### Teste de voz no navegador
+
+Baixe o Chromium de teste uma vez e rode o cenário E2E no PowerShell.
+
+```powershell
+npx.cmd playwright install chromium --only-shell
+npm.cmd run test:e2e
+```
+
+O Playwright emula um celular e grava duas mensagens com um microfone virtual.
+O teste usa a interface, o servidor e a reprodução de áudio da Sofia. Ele simula
+o Whisper, o Codex e o ElevenLabs, incluindo uma falha temporária na segunda
+resposta. A execução usa uma sessão local de teste e dispensa contas externas.
+
+Para medir a latência com o Whisper, o Codex e a voz configurada no PC, rode
+`npm.cmd run bench:voice`. O relatório descreve as métricas, o caminho crítico
+e as condições da comparação. [Auditoria de performance da voz](docs/voice-performance.md)
+
+No aplicativo Windows, abra **Voz da Sofia → Tempo da última resposta** para
+consultar os tempos medidos desde o término da gravação da última resposta falada.
 
 A aparência parte do painel do [projeto JARVIS](https://github.com/adewaskar/jarvis).
 A textura do rosto vem da referência em alta resolução fornecida para a Sofia.
